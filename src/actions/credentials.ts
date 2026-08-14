@@ -168,6 +168,59 @@ export async function deleteCredential(id: string): Promise<{ success: boolean }
 }
 
 /**
+ * Batch import credentials (e.g. from Chrome CSV).
+ */
+export async function batchImportCredentials(
+  rows: { title: string; url: string; username: string; password: string; note: string }[],
+  dekBase64: string
+): Promise<{ success: boolean; imported: number; failed: number; errors: string[] }> {
+  const dek = Buffer.from(base64ToDek(dekBase64));
+  const now = new Date();
+  const errors: string[] = [];
+  let imported = 0;
+
+  const tagName = '第三方导入';
+  let tag = db.select().from(tags).where(eq(tags.name, tagName)).get();
+  if (!tag) {
+    const tagId = nanoid();
+    db.insert(tags).values({ id: tagId, name: tagName, createdAt: now }).execute();
+    tag = { id: tagId, name: tagName, createdAt: now };
+  }
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const cleanedTitle = (row.title || '').trim();
+    if (!cleanedTitle) {
+      errors.push(`第 ${i + 1} 行：标题为空，已跳过`);
+      continue;
+    }
+
+    try {
+      db.insert(credentials).values({
+        id: nanoid(),
+        title: cleanedTitle,
+        username: row.username || null,
+        address: row.url || null,
+        passwordCipher: row.password ? encrypt(row.password, dek) : null,
+        apiKeyCipher: null,
+        totpSecretCipher: null,
+        notes: row.note ? encrypt(row.note, dek) : null,
+        tags: JSON.stringify([tag!.id]),
+        createdAt: now,
+        updatedAt: now,
+      }).execute();
+      imported++;
+    } catch (err) {
+      errors.push(`第 ${i + 1} 行（${cleanedTitle}）：写入失败 - ${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  }
+
+  revalidatePath('/dashboard/credentials');
+  revalidatePath('/dashboard');
+  return { success: true, imported, failed: rows.length - imported, errors };
+}
+
+/**
  * Export all credentials as an Excel workbook (decrypted).
  */
 export async function exportCredentials(dekBase64: string): Promise<Uint8Array> {

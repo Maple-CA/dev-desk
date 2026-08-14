@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
-import { Plus, Search, KeyRound, User, Check, Key, Tags, Copy, Download } from 'lucide-react';
+import { Pagination } from '@/components/ui/pagination';
+import { Plus, Search, KeyRound, User, Check, Key, Tags, Copy, Download, Upload } from 'lucide-react';
 import { EmptyVault, EmptySearch } from '@/components/ui/illustrations';
 import { toast } from 'sonner';
 import { getCredentials, getCredentialById } from '@/actions/credentials';
@@ -16,6 +17,7 @@ import { CredentialDialog } from '@/components/vault/credential-dialog';
 import { CredentialDetail } from '@/components/vault/credential-detail';
 import { TagManager } from '@/components/vault/tag-manager';
 import { ExportPasswordDialog } from '@/components/vault/export-password-dialog';
+import { CredentialImportDialog } from '@/components/vault/credential-import-dialog';
 import { useClipboard } from '@/hooks/use-clipboard';
 import { useVaultStore } from '@/store/vault';
 import {
@@ -42,11 +44,14 @@ interface TypeStat {
 export default function CredentialsPage() {
   const [search, setSearch] = useState('');
   const [selectedTypeKey, setSelectedTypeKey] = useState<string | null>(null);
-  const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
+  const [selectedTagIds, setSelectedTagIds] = useState<Set<string>>(new Set());
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editCred, setEditCred] = useState<{
     id: string;
@@ -149,15 +154,16 @@ export default function CredentialsPage() {
     return { typeStats: stats.filter((s) => s.count > 0), otherCount: other };
   }, [credentials, tags]);
 
-  // ── Secondary tag filter (tags within selected type) ────────────────
-  const typeSubTags = useMemo(() => {
-    if (!selectedTypeKey || selectedTypeKey === 'all') return [];
-    const stat = typeStats.find((s) => s.config.key === selectedTypeKey);
-    if (!stat) return [];
-    return stat.tagIds
-      .map((id) => tags.find((t) => t.id === id))
-      .filter(Boolean) as Tag[];
-  }, [selectedTypeKey, typeStats, tags]);
+  // ── Tag credential counts ──────────────────────────────────────────
+  const tagCredCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    credentials.forEach((cred) => {
+      cred.tags.forEach((tid) => {
+        counts.set(tid, (counts.get(tid) || 0) + 1);
+      });
+    });
+    return counts;
+  }, [credentials]);
 
   // ── Filter credentials ─────────────────────────────────────────────
   const filtered = useMemo(() => {
@@ -178,16 +184,30 @@ export default function CredentialsPage() {
         }
       }
 
-      const matchTag = !selectedTagId || cred.tags.includes(selectedTagId);
+      const matchTag = selectedTagIds.size === 0 || cred.tags.some((tid) => selectedTagIds.has(tid));
 
       return matchSearch && matchType && matchTag;
     });
-  }, [credentials, search, selectedTypeKey, selectedTagId, typeStats, tagMap]);
+  }, [credentials, search, selectedTypeKey, selectedTagIds, typeStats, tagMap]);
+
+  const paginated = useMemo(() => {
+    return filtered.slice((page - 1) * pageSize, page * pageSize);
+  }, [filtered, page, pageSize]);
 
   // ── Handlers ───────────────────────────────────────────────────────
   function handleTypeClick(typeKey: string | null) {
     setSelectedTypeKey(typeKey);
-    setSelectedTagId(null); // reset sub-filter when switching type
+    setPage(1);
+  }
+
+  function handleTagToggle(tagId: string) {
+    setSelectedTagIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(tagId)) next.delete(tagId);
+      else next.add(tagId);
+      return next;
+    });
+    setPage(1);
   }
 
   function handleCreate() {
@@ -240,6 +260,9 @@ export default function CredentialsPage() {
           <Button variant="outline" onClick={() => setExportDialogOpen(true)}>
             <Download className="mr-2 h-4 w-4" /> 导出
           </Button>
+          <Button variant="outline" onClick={() => setImportDialogOpen(true)}>
+            <Upload className="mr-2 h-4 w-4" /> 导入
+          </Button>
           <Button variant="outline" onClick={() => setTagManagerOpen(true)}>
             <Tags className="mr-2 h-4 w-4" /> 标签管理
           </Button>
@@ -257,7 +280,7 @@ export default function CredentialsPage() {
             className="pl-9"
             placeholder="搜索凭证..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
           />
         </div>
 
@@ -316,26 +339,29 @@ export default function CredentialsPage() {
           </div>
         )}
 
-        {/* Secondary tag filter (within selected type) */}
-        {typeSubTags.length > 1 && (
+        {/* Tag filter bar */}
+        {tags.length > 0 && (
           <div className="flex flex-wrap gap-1">
             <Badge
-              variant={selectedTagId === null ? 'default' : 'outline'}
+              variant={selectedTagIds.size === 0 ? 'default' : 'outline'}
               className="cursor-pointer"
-              onClick={() => setSelectedTagId(null)}
+              onClick={() => { setSelectedTagIds(new Set()); setPage(1); }}
             >
               全部
             </Badge>
-            {typeSubTags.map((tag) => (
-              <Badge
-                key={tag.id}
-                variant={selectedTagId === tag.id ? 'default' : 'outline'}
-                className="cursor-pointer"
-                onClick={() => setSelectedTagId(selectedTagId === tag.id ? null : tag.id)}
-              >
-                {tag.name}
-              </Badge>
-            ))}
+            {tags.map((tag) => {
+              const count = tagCredCounts.get(tag.id) || 0;
+              return (
+                <Badge
+                  key={tag.id}
+                  variant={selectedTagIds.has(tag.id) ? 'default' : 'outline'}
+                  className="cursor-pointer"
+                  onClick={() => handleTagToggle(tag.id)}
+                >
+                  {tag.name}{count > 0 && <span className="ml-1 text-[10px] opacity-60">({count})</span>}
+                </Badge>
+              );
+            })}
           </div>
         )}
       </div>
@@ -343,7 +369,7 @@ export default function CredentialsPage() {
       {/* Credentials List */}
       {filtered.length === 0 ? (
         <Card className="flex flex-col items-center justify-center py-16">
-          {search || selectedTypeKey || selectedTagId ? (
+          {search || selectedTypeKey || selectedTagIds.size > 0 ? (
             <>
               <EmptySearch className="mb-4 h-20 w-20 text-muted-foreground/40" />
               <p className="text-muted-foreground">没有找到匹配的凭证</p>
@@ -360,8 +386,9 @@ export default function CredentialsPage() {
           )}
         </Card>
       ) : (
-        <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
-          {filtered.map((cred) => {
+        <>
+          <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
+            {paginated.map((cred) => {
             const tagNames = cred.tags.map((id) => tagMap.get(id) ?? '');
             const typeConfig = resolveCredentialType(tagNames);
 
@@ -477,6 +504,14 @@ export default function CredentialsPage() {
             );
           })}
         </div>
+        <Pagination
+          page={page}
+          total={filtered.length}
+          pageSize={pageSize}
+          onChange={setPage}
+          onPageSizeChange={setPageSize}
+        />
+        </>
       )}
 
       {/* Create/Edit Dialog */}
@@ -504,6 +539,16 @@ export default function CredentialsPage() {
       <ExportPasswordDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
+      />
+
+      {/* Import Dialog */}
+      <CredentialImportDialog
+        open={importDialogOpen}
+        onOpenChange={setImportDialogOpen}
+        onImported={() => {
+          refetch();
+          refetchTags();
+        }}
       />
     </div>
   );
